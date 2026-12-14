@@ -1,0 +1,577 @@
+// Database schema. Rules we follow everywhere:
+// 1. Every business table has shopId  -> multi-tenancy (shops never see each other's data).
+// 2. Money is Int in PAISE            -> no floating point errors.
+// 3. Quantities are Decimal(12,3)     -> 1.250 kg of rice is valid; floats are not used.
+// 4. Stock changes only via StockMovement rows (a ledger). Product.currentStock is a cache.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────── Tenancy & Auth ─────────────────────────
+
+// What the shop sells. Decides starter categories and, later, optional
+// features (batch/expiry for pharmacy, sizes for clothing, IMEI for mobiles).
+enum BusinessType {
+  GENERAL_STORE
+  PHARMACY
+  HARDWARE
+  CLOTHING
+  ELECTRONICS
+  STATIONERY
+  COSMETICS
+  OTHER
+}
+
+model Shop {
+  id           String       @id @default(cuid())
+  name         String
+  businessType BusinessType @default(OTHER)
+  gstin        String?
+  phone        String?
+  address      String?
+  state        String? // needed to decide CGST+SGST vs IGST
+  upiId        String? // e.g. myshop@okaxis, shown as a QR code on bills
+  createdAt    DateTime     @default(now())
+
+  customerPayments CustomerPayment[]
+  employees        Employee[]
+  users            User[]
+  categories       Category[]
+  products         Product[]
+  stockMovements   StockMovement[]
+  suppliers        Supplier[]
+  supplierPayments SupplierPayment[]
+  purchases        Purchase[]
+  purchaseReturns  PurchaseReturn[]
+  customers        Customer[]
+  invoices         Invoice[]
+  invoiceCounters  InvoiceCounter[]
+  expenses         Expense[]
+  auditLogs        AuditLog[]
+}
+
+enum Role {
+  OWNER
+  STAFF
+}
+
+model User {
+  id           String   @id @default(cuid())
+  shopId       String
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(STAFF)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  // Set for staff logins: the staff member this login belongs to (one login each).
+  employeeId   String?  @unique
+  // Access tokens issued before this moment are refused (set when the password is changed).
+  sessionsResetAt DateTime?
+
+  shop          Shop           @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  employee      Employee?      @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  refreshTokens RefreshToken[]
+
+  @@index([shopId])
+}
+
+// Refresh tokens are random strings; we store only their SHA-256 hash,
+// so a leaked database does not leak usable tokens.
+// familyId: one login = one family. Every refresh adds a token to the same
+// family. Logout ends the whole family.
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  familyId  String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  rotatedAt DateTime? // set only when revoked because it was exchanged for a new token
+  createdAt DateTime  @default(now())
+  userAgent String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+}
+
+// ───────────────────────── Inventory ─────────────────────────
+
+model Category {
+  id        String   @id @default(cuid())
+  shopId    String
+  name      String
+  createdAt DateTime @default(now())
+
+  shop     Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  products Product[]
+
+  @@unique([shopId, name])
+}
+
+enum Unit {
+  PCS
+  KG
+  G
+  L
+  ML
+  BOX
+  PACKET
+  DOZEN
+  METER // cloth, wire, pipe
+  FOOT // timber, pipe, glass
+  PAIR // shoes, socks
+  SET // tools, cutlery
+  ROLL // tape, wire, fabric
+  BAG // cement, fertiliser
+  BOTTLE
+  STRIP // medicine strips
+  TABLET
+}
+
+model Product {
+  id           String   @id @default(cuid())
+  shopId       String
+  categoryId   String?
+  name         String
+  sku          String?
+  barcode      String?
+  unit         Unit     @default(PCS)
+  salePrice    Int      @default(0) // paise
+  costPrice    Int      @default(0) // paise, weighted average cost
+  mrp          Int? // paise
+  gstRate      Int      @default(0) // basis points: 1800 = 18%
+  hsnCode      String?
+  reorderLevel Decimal  @default(0) @db.Decimal(12, 3)
+  currentStock Decimal  @default(0) @db.Decimal(12, 3) // cache of SUM(stock_movements.quantity)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  shop           Shop            @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  category       Category?       @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  stockMovements StockMovement[]
+  purchaseItems  PurchaseItem[]
+  invoiceItems   InvoiceItem[]
+
+  @@unique([shopId, name])
+  @@index([shopId, barcode])
+}
+
+enum MovementType {
+  OPENING
+  PURCHASE_IN
+  SALE_OUT
+  SALE_RETURN
+  PURCHASE_RETURN
+  DAMAGE
+  ADJUSTMENT
+}
+
+// The stock ledger. Rows are never updated or deleted; mistakes are fixed
+// with a new ADJUSTMENT row, exactly like an accountant's ledger.
+model StockMovement {
+  id          String       @id @default(cuid())
+  shopId      String
+  productId   String
+  type        MovementType
+  quantity    Decimal      @db.Decimal(12, 3) // + adds stock, - removes stock
+  unitCost    Int? // paise
+  refType     String? // "purchase" | "invoice"
+  refId       String?
+  note        String?
+  createdById String?
+  createdAt   DateTime     @default(now())
+
+  shop    Shop    @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([shopId, productId, createdAt])
+}
+
+// ───────────────────────── Purchases (Stock-In) ─────────────────────────
+
+model Supplier {
+  id        String   @id @default(cuid())
+  shopId    String
+  name      String
+  phone     String?
+  gstin     String?
+  balance   Int      @default(0) // paise WE OWE this supplier
+  createdAt DateTime @default(now())
+
+  shop      Shop              @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  purchases Purchase[]
+  payments  SupplierPayment[]
+
+  @@unique([shopId, name])
+}
+
+// Money WE paid to a supplier. Supplier.balance = SUM(purchase totals) - SUM(payments).
+model SupplierPayment {
+  id          String      @id @default(cuid())
+  shopId      String
+  supplierId  String
+  purchaseId  String? // set when paid on the bill itself
+  amount      Int // paise
+  mode        PaymentMode
+  date        DateTime    @default(now())
+  note        String?
+  createdById String?
+  createdAt   DateTime    @default(now())
+
+  shop     Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  supplier Supplier  @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  purchase Purchase? @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
+
+  @@index([shopId, supplierId, date])
+}
+
+enum PurchaseStatus {
+  DRAFT // created from a scanned bill, waiting for the vendor to review
+  CONFIRMED // stock has been added
+  CANCELLED
+}
+
+enum PurchaseSource {
+  MANUAL
+  SCAN
+}
+
+model Purchase {
+  id            String         @id @default(cuid())
+  shopId        String
+  supplierId    String?
+  billNumber    String?
+  billDate      DateTime       @default(now())
+  billImageUrl  String?
+  status        PurchaseStatus @default(DRAFT)
+  source        PurchaseSource @default(MANUAL)
+  subtotal      Int            @default(0)
+  taxTotal      Int            @default(0)
+  adjustment    Int            @default(0) // round-off / discount on the bill, can be negative
+  total         Int            @default(0)
+  paidAmount    Int            @default(0) // paid at the time of purchase
+  extractedJson Json? // raw AI output, kept for debugging
+  returnedTotal Int            @default(0) // paise credited back by returns to the supplier
+  createdById   String?
+  confirmedAt   DateTime?
+  cancelledAt   DateTime?
+  createdAt     DateTime       @default(now())
+
+  shop     Shop              @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  supplier Supplier?         @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  items    PurchaseItem[]
+  payments SupplierPayment[]
+  returns  PurchaseReturn[]
+
+  @@index([shopId, billDate])
+}
+
+model PurchaseItem {
+  id          String  @id @default(cuid())
+  purchaseId  String
+  productId   String?
+  rawName     String // name exactly as written on the bill
+  quantity    Decimal @db.Decimal(12, 3)
+  unit        Unit    @default(PCS)
+  unitCost    Int // paise
+  gstRate     Int     @default(0)
+  lineTotal   Int // paise
+  returnedQty Decimal @default(0) @db.Decimal(12, 3) // sent back to the supplier so far
+
+  purchase    Purchase             @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  product     Product?             @relation(fields: [productId], references: [id], onDelete: SetNull)
+  returnLines PurchaseReturnItem[]
+}
+
+// Goods sent BACK to the supplier (damaged, extra, wrong). Lowers stock and what we owe.
+model PurchaseReturn {
+  id          String   @id @default(cuid())
+  shopId      String
+  purchaseId  String
+  supplierId  String?
+  date        DateTime @default(now())
+  subtotal    Int // paise, before GST
+  taxTotal    Int // paise
+  total       Int // paise credited: what we owe the supplier goes down by this
+  note        String?
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  shop     Shop                 @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  purchase Purchase             @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  items    PurchaseReturnItem[]
+
+  @@index([shopId, date])
+  @@index([shopId, supplierId])
+}
+
+model PurchaseReturnItem {
+  id             String  @id @default(cuid())
+  returnId       String
+  purchaseItemId String
+  productId      String?
+  name           String
+  quantity       Decimal @db.Decimal(12, 3)
+  unitCost       Int // paise, the rate on the original bill
+  gstRate        Int
+  lineTotal      Int // paise incl. GST
+
+  purchaseReturn PurchaseReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  purchaseItem   PurchaseItem   @relation(fields: [purchaseItemId], references: [id], onDelete: Cascade)
+}
+
+// ───────────────────────── Sales (Billing) ─────────────────────────
+
+model Customer {
+  id        String   @id @default(cuid())
+  shopId    String
+  name      String
+  phone     String?
+  balance   Int      @default(0) // paise the customer OWES us (udhaar / khata)
+  createdAt DateTime @default(now())
+
+  shop     Shop              @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  invoices Invoice[]
+  payments CustomerPayment[]
+
+  @@unique([shopId, phone]) // one khata per phone number (NULL phones are allowed many times)
+}
+
+// Money a customer paid towards their udhaar. Customer.balance = credit sales - payments.
+model CustomerPayment {
+  id          String      @id @default(cuid())
+  shopId      String
+  customerId  String
+  invoiceId   String? // set when paid partly at the time of the sale
+  amount      Int
+  mode        PaymentMode
+  date        DateTime    @default(now())
+  note        String?
+  createdById String?
+  createdAt   DateTime    @default(now())
+
+  shop     Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  invoice  Invoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+
+  @@index([shopId, customerId, date])
+}
+
+enum PaymentMode {
+  CASH
+  UPI
+  CARD
+  BANK // bank transfer / cheque (common for paying suppliers)
+  CREDIT
+}
+
+enum InvoiceStatus {
+  PAID
+  PARTIAL
+  UNPAID
+  CANCELLED
+}
+
+model Invoice {
+  id            String        @id @default(cuid())
+  shopId        String
+  invoiceNumber String // e.g. INV/2026-27/0001
+  customerId    String?
+  customerName  String?
+  date          DateTime      @default(now())
+  subtotal      Int // sum of item prices before discount (GST included)
+  discount      Int           @default(0)
+  taxTotal      Int
+  roundOff      Int           @default(0) // to the nearest rupee, -49..+50 paise
+  total         Int
+  paidAmount    Int
+  paymentMode   PaymentMode
+  status        InvoiceStatus
+  cancelledAt   DateTime?
+  createdById   String?
+  createdAt     DateTime      @default(now())
+
+  shop     Shop              @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  customer Customer?         @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  items    InvoiceItem[]
+  payments CustomerPayment[]
+
+  @@unique([shopId, invoiceNumber])
+  @@index([shopId, date])
+}
+
+model InvoiceItem {
+  id        String  @id @default(cuid())
+  invoiceId String
+  productId String
+  name      String // snapshot: product may be renamed later, the bill must not change
+  unit      Unit    @default(PCS)
+  quantity  Decimal @db.Decimal(12, 3)
+  unitPrice Int // GST-inclusive price per unit
+  gstRate   Int
+  discount  Int     @default(0) // this line's share of the bill discount
+  taxAmount Int
+  lineTotal Int // after discount, GST included
+  costPrice Int // snapshot of average cost at sale time -> accurate profit
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  // NoAction (checked at the END of a statement) still blocks deleting a product that is on a bill,
+  // but lets a whole shop be deleted, because its bills are removed in the same statement.
+  product Product @relation(fields: [productId], references: [id], onDelete: NoAction)
+}
+
+// One row per shop per financial year. Incremented with a single atomic
+// "INSERT ... ON CONFLICT DO UPDATE ... RETURNING", whose row lock is held until
+// the sale's transaction ends, so two cashiers can never get the same number.
+model InvoiceCounter {
+  id            String @id @default(cuid())
+  shopId        String
+  financialYear String // "2026-27"
+  lastNumber    Int    @default(0)
+
+  shop Shop @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@unique([shopId, financialYear])
+}
+
+// ───────────────────────── Finance ─────────────────────────
+
+model Expense {
+  id          String      @id @default(cuid())
+  shopId      String
+  category    String // "Rent", "Electricity", "Salary", "Purchase payment" ...
+  amount      Int // paise
+  date        DateTime    @default(now())
+  paymentMode PaymentMode @default(CASH)
+  note        String?
+  refType     String?
+  refId       String?
+  createdById String?
+  createdAt   DateTime    @default(now())
+
+  shop Shop @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@index([shopId, date])
+}
+
+// ───────────────────────── Audit ─────────────────────────
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  shopId    String
+  userId    String?
+  action    String // "invoice.create", "product.delete" ...
+  entity    String
+  entityId  String?
+  data      Json?
+  createdAt DateTime @default(now())
+
+  shop Shop @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@index([shopId, createdAt])
+}
+
+// ───────────────────────── Staff & salary ─────────────────────────
+// Workers the owner pays (they do not need a login). Salary is MONTHLY:
+// fixed salary minus absent days (half day = half), weekly off is paid,
+// advances taken are deducted when the month's salary is paid.
+
+model Employee {
+  id            String   @id @default(cuid())
+  shopId        String
+  name          String
+  phone         String?
+  jobTitle      String? // e.g. "Helper", "Cashier"
+  monthlySalary Int // paise
+  dailyHours    Decimal  @default(9) @db.Decimal(4, 2) // normal working hours per day
+  weeklyOff     Int? // 0 = Sunday … 6 = Saturday; null = no fixed weekly off
+  joinedOn      DateTime @db.Date
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  shop       Shop            @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  login      User?
+  attendance Attendance[]
+  advances   SalaryAdvance[]
+  payments   SalaryPayment[]
+
+  @@index([shopId])
+}
+
+enum AttendanceStatus {
+  PRESENT
+  HALF_DAY
+  ABSENT
+}
+
+// One row per worker per day. No row = not marked yet.
+model Attendance {
+  id         String           @id @default(cuid())
+  shopId     String
+  employeeId String
+  date       DateTime         @db.Date
+  status     AttendanceStatus
+  checkIn    DateTime?
+  checkOut   DateTime?
+  note       String?
+  markedById String?
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, date])
+  @@index([shopId, date])
+}
+
+model SalaryAdvance {
+  id              String      @id @default(cuid())
+  shopId          String
+  employeeId      String
+  amount          Int // paise
+  date            DateTime    @db.Date
+  mode            PaymentMode @default(CASH)
+  note            String?
+  salaryPaymentId String? // set when deducted from a month's salary
+  createdById     String?
+  createdAt       DateTime    @default(now())
+
+  employee      Employee       @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  salaryPayment SalaryPayment? @relation(fields: [salaryPaymentId], references: [id], onDelete: SetNull)
+
+  @@index([shopId, employeeId])
+}
+
+// A month's salary, paid. Numbers are frozen as they were when paid.
+model SalaryPayment {
+  id               String      @id @default(cuid())
+  shopId           String
+  employeeId       String
+  month            String // "2026-12"
+  monthlySalary    Int
+  payableDays      Decimal     @db.Decimal(5, 1)
+  absentDays       Decimal     @db.Decimal(5, 1)
+  gross            Int // salary earned for the month
+  advancesDeducted Int
+  netPaid          Int // gross - advances
+  mode             PaymentMode
+  paidAt           DateTime    @default(now())
+  note             String?
+  createdById      String?
+
+  employee Employee        @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  advances SalaryAdvance[]
+
+  @@unique([employeeId, month])
+  @@index([shopId, month])
+}
