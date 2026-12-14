@@ -1,0 +1,198 @@
+@import 'tailwindcss';
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Design system: Apple-inspired.
+   Soft grey canvas, white cards with soft shadows, one blue accent, large tight
+   headings, system font (San Francisco on Apple devices, Inter elsewhere).
+
+   Every colour is a variable. Light values live in @theme; dark values replace
+   them under prefers-color-scheme, so every screen gets dark mode for free.
+   Dark mode is screen-only: printed bills always stay black on white.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+@theme {
+  /* Indian scripts: Nirmala UI ships with Windows and covers Devanagari, Gujarati,
+     Bengali, Gurmukhi, Tamil, Telugu, Kannada and Malayalam; Noto is the fallback
+     elsewhere. All are already on the device: nothing is downloaded for them. */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', 'Nirmala UI', 'Noto Sans', 'Noto Sans Devanagari', system-ui, sans-serif;
+
+  /* Surfaces */
+  --color-canvas: #f5f5f7; /* page background */
+  --color-surface: #ffffff; /* cards, inputs, popups */
+  --color-pill: #ffffff; /* selected option in a segmented control */
+
+  /* Neutral scale (Apple greys). 50 = faintest, 900 = text. */
+  --color-stone-50: #f5f5f7;
+  --color-stone-100: #ededf0;
+  --color-stone-200: #e3e3e8;
+  --color-stone-300: #d1d1d6;
+  --color-stone-400: #aeaeb2;
+  --color-stone-500: #86868b;
+  --color-stone-600: #6e6e73;
+  --color-stone-700: #48484a;
+  --color-stone-800: #2c2c2e;
+  --color-stone-900: #1d1d1f;
+
+  /* Accent: Apple blue (actions, links, selection). Named "brand" across the app. */
+  --color-brand-50: #eaf3fe;
+  --color-brand-100: #d3e6fc;
+  --color-brand-600: #0077ed;
+  --color-brand-700: #0066cc;
+  --color-brand-800: #0071e3;
+  --color-brand-900: #0062c4;
+
+  /* Positive money: profit, money received, stock coming in */
+  --color-green-50: #eaf7ee;
+  --color-green-700: #248a3d;
+
+  /* Warning (low stock, money owed) */
+  --color-amber-50: #fff4e5;
+  --color-amber-500: #ff9f0a;
+  --color-amber-700: #b25000;
+  --color-amber-800: #9a4600;
+
+  /* Danger */
+  --color-red-50: #fff0f0;
+  --color-red-200: #ffd0d0;
+  --color-red-500: #ff3b30;
+  --color-red-600: #e0301e;
+  --color-red-700: #d70015;
+
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.04), 0 6px 20px rgb(0 0 0 / 0.05);
+  --shadow-lift: 0 2px 4px rgb(0 0 0 / 0.05), 0 14px 34px rgb(0 0 0 / 0.09);
+  --shadow-pop: 0 2px 6px rgb(0 0 0 / 0.06), 0 24px 60px rgb(0 0 0 / 0.18);
+}
+
+:root {
+  color-scheme: light; /* native date pickers, selects and scrollbars follow the theme */
+  --glass: rgb(255 255 255 / 0.72);
+  --scrim: rgb(0 0 0 / 0.28);
+}
+
+/* Dark colours: on screen only (printed bills stay light), when the theme switch
+   or the device setting says dark (see lib/theme.ts). */
+@media screen {
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+    --color-canvas: #000000;
+    --color-surface: #1c1c1e;
+    --color-pill: #636366;
+
+    --color-stone-50: #121214;
+    --color-stone-100: #2c2c2e;
+    --color-stone-200: #38383a;
+    --color-stone-300: #48484a;
+    --color-stone-400: #636366;
+    --color-stone-500: #8e8e93;
+    --color-stone-600: #aeaeb2;
+    --color-stone-700: #d1d1d6;
+    --color-stone-800: #e5e5ea;
+    --color-stone-900: #f5f5f7;
+
+    --color-brand-50: #0c2540;
+    --color-brand-100: #13375f;
+    --color-brand-600: #0a84ff;
+    --color-brand-700: #409cff;
+    --color-brand-800: #0a84ff;
+    --color-brand-900: #0077ed;
+
+    --color-green-50: #0f2a17;
+    --color-green-700: #30d158;
+
+    --color-amber-50: #33240f;
+    --color-amber-500: #ff9f0a;
+    --color-amber-700: #ffb340;
+    --color-amber-800: #ffb340;
+
+    --color-red-50: #3a1517;
+    --color-red-200: #5c2226;
+    --color-red-500: #ff453a;
+    --color-red-600: #ff453a;
+    --color-red-700: #ff6961;
+
+    --shadow-card: 0 0 0 1px rgb(255 255 255 / 0.05);
+    --shadow-lift: 0 0 0 1px rgb(255 255 255 / 0.09), 0 14px 34px rgb(0 0 0 / 0.5);
+    --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.07), 0 24px 60px rgb(0 0 0 / 0.6);
+
+    --glass: rgb(28 28 30 / 0.72);
+    --scrim: rgb(0 0 0 / 0.5);
+  }
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    @apply bg-canvas text-stone-900 font-sans;
+    font-size: 15px;
+    letter-spacing: -0.011em;
+  }
+  /* Prices and quantities: same font, but every digit the same width so columns line up. */
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  /* Apple-style card: white, rounded, soft shadow, no hard border. */
+  .card {
+    background: var(--color-surface);
+    border-radius: 18px;
+    box-shadow: var(--shadow-card);
+  }
+  .card-hover {
+    transition:
+      transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .card-hover:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-lift);
+  }
+  .glass {
+    background: var(--glass);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    backdrop-filter: saturate(180%) blur(20px);
+  }
+}
+
+/* Popups (native <dialog>): spring up like an iOS sheet over a blurred backdrop. */
+dialog[open] {
+  animation: sheet-in 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+dialog::backdrop {
+  background: var(--scrim);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  animation: fade-in 0.25s ease-out;
+}
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(28px) scale(0.97);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* People who turn off animations in their device settings get none. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after,
+  dialog::backdrop {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Printing a bill: white page, no app chrome (sidebar/header use print:hidden). */
+@media print {
+  body {
+    background: #fff;
+  }
+}
