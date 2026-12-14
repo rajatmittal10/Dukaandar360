@@ -1,0 +1,27 @@
+# Dependencies and builds
+node_modules
+dist
+coverage
+*.tsbuildinfo
+
+# Secrets and local settings (never commit these)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# User data: uploaded bill photos
+uploads
+
+# Logs and OS / editor files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/
+
+# Tesseract language cache, if ever created
+*.traineddata
